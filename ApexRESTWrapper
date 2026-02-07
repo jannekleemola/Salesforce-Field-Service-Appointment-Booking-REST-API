@@ -1,0 +1,155 @@
+@RestResource(urlMapping='/ab/slots/*')
+global with sharing class ABSlotsRest {
+
+    // ---- DTOs (Data Transfer Objects) for clean JSON ----
+    global class SlotDTO {
+        public Datetime start;
+        public Datetime finish;
+        public Decimal grade;
+    }
+
+    global class ResponseDTO {
+        public String serviceAppointmentId;
+        public String schedulingPolicyId;
+        public String operatingHoursId;
+        public String timeZoneId;
+        public String sortMode;
+        public Boolean includeGradeDetails;
+        public Integer count;
+        public List<SlotDTO> slots;
+    }
+
+    //  GET /services/apexrest/ab/slots?saId=...&schedulingPolicyName=...&operatingHoursName=...
+    @HttpGet
+    global static ResponseDTO getSlots() {
+        try {
+            // --- Required: Service Appointment Id
+            String saIdParam = RestContext.request.params.get('saId');
+            if (String.isBlank(saIdParam)) {
+                return badRequest('Missing required query param: saId');
+            }
+
+            // --- Scheduling Policy: supply either schedulingPolicyId OR schedulingPolicyName
+            String schedulingPolicyIdParam = RestContext.request.params.get('schedulingPolicyId');
+            String schedulingPolicyName = RestContext.request.params.get('schedulingPolicyName');
+
+            Id schedulingPolicyId;
+            if (!String.isBlank(schedulingPolicyIdParam)) {
+                schedulingPolicyId = (Id)schedulingPolicyIdParam;
+            } else if (!String.isBlank(schedulingPolicyName)) {
+                List<FSL__Scheduling_Policy__c> pols = [
+                    SELECT Id
+                    FROM FSL__Scheduling_Policy__c
+                    WHERE Name = :schedulingPolicyName
+                    LIMIT 1
+                ];
+                if (pols.isEmpty()) {
+                    return badRequest('No Scheduling Policy found with Name = "' + schedulingPolicyName + '"');
+                }
+                schedulingPolicyId = pols[0].Id;
+            } else {
+                return badRequest('Provide schedulingPolicyId OR schedulingPolicyName');
+            }
+
+            // --- Operating Hours: supply either operatingHoursId OR operatingHoursName
+            String operatingHoursIdParam = RestContext.request.params.get('operatingHoursId');
+            String operatingHoursName = RestContext.request.params.get('operatingHoursName');
+
+            OperatingHours oh;
+            if (!String.isBlank(operatingHoursIdParam)) {
+                List<OperatingHours> ohs = [
+                    SELECT Id
+                    FROM OperatingHours
+                    WHERE Id = :operatingHoursIdParam
+                    LIMIT 1
+                ];
+                if (ohs.isEmpty()) {
+                    return badRequest('No Operating Hours found for Id = "' + operatingHoursIdParam + '"');
+                }
+                oh = ohs[0];
+            } else if (!String.isBlank(operatingHoursName)) {
+                List<OperatingHours> ohs = [
+                    SELECT Id
+                    FROM OperatingHours
+                    WHERE Name = :operatingHoursName
+                    LIMIT 1
+                ];
+                if (ohs.isEmpty()) {
+                    return badRequest('No Operating Hours found with Name = "' + operatingHoursName + '"');
+                }
+                oh = ohs[0];
+            } else {
+                return badRequest('Provide operatingHoursId OR operatingHoursName');
+            }
+
+            // --- Optional params
+            String sortMode = RestContext.request.params.get('sortMode');
+            if (String.isBlank(sortMode)) sortMode = 'SORT_BY_DATE';
+
+            
+           
+            
+            Boolean includeGradeDetails = false;
+			String igd = RestContext.request?.params?.get('includeGradeDetails');
+			if (!String.isBlank(igd)) {
+                includeGradeDetails = igd.trim().toLowerCase() == 'true';
+            }
+
+            // Timezone: default current user
+            //TimeZone tz = UserInfo.getTimeZone();
+            TimeZone tz = TimeZone.getTimeZone('UTC');
+
+
+            // --- Call Field Service managed method
+            List<FSL.AppointmentBookingSlot> slots =
+                FSL.AppointmentBookingService.getSlots((Id)saIdParam, schedulingPolicyId, oh, tz, sortMode, includeGradeDetails);
+			
+            if (slots == null) {
+   				slots = new List<FSL.AppointmentBookingSlot>();
+            }
+            
+            // --- Map to response DTO
+            ResponseDTO resp = new ResponseDTO();
+            resp.serviceAppointmentId = saIdParam;
+            resp.schedulingPolicyId = String.valueOf(schedulingPolicyId);
+            resp.operatingHoursId = String.valueOf(oh.Id);
+            resp.timeZoneId = tz.getID();
+            resp.sortMode = sortMode;
+            resp.includeGradeDetails = includeGradeDetails;
+            resp.count = slots.size();
+            resp.slots = new List<SlotDTO>();
+
+            for (FSL.AppointmentBookingSlot s : slots) {
+                SlotDTO dto = new SlotDTO();
+                dto.start = s.Interval.Start;
+                dto.finish = s.Interval.Finish;
+                dto.grade = s.Grade;
+                resp.slots.add(dto);
+            }
+
+            return resp;
+
+        } catch (Exception e) {
+            // Return a helpful 500 with message
+            RestContext.response.statusCode = 500;
+    ResponseDTO err = new ResponseDTO();
+    err.count = 0;
+    err.slots = new List<SlotDTO>();
+    err.sortMode = 'ERROR: ' + e.getTypeName() + ': ' + e.getMessage()
+        + ' | ' + e.getStackTraceString();
+    return err;
+        }
+    }
+
+    // Helper returns 400 with a structured response ----
+    private static ResponseDTO badRequest(String message) {
+        RestContext.response.statusCode = 400;
+
+        ResponseDTO err = new ResponseDTO();
+        err.count = 0;
+        err.slots = new List<SlotDTO>();
+        // Stuff the message into a visible field (keeps response JSON-valid)
+        err.sortMode = 'BAD_REQUEST: ' + message;
+        return err;
+    }
+}
